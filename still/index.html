@@ -67,9 +67,32 @@ function place() {
 addEventListener('pointermove', e => { if (e.pointerType !== 'mouse') return;
   goal = { x: e.clientX / innerWidth * 2 - 1, y: e.clientY / innerHeight * 2 - 1 }; lastMove = performance.now(); });
 document.addEventListener('pointerleave', () => { goal = { x: 0, y: 0 }; });
+// Phones: tilting steers like the mouse. However the phone is held counts as the centre, and the centre
+// follows slowly, so a changed grip settles back. TILT degrees of tilt reach the edge of the drift.
+// iOS gives motion only after a tap, so the first tap asks; elsewhere it starts by itself. No drag:
+// inside a page it would block scrolling.
+const TILT = 12; let base = null, tiltOn = false;
+function onTilt(e) {
+  if (e.beta == null || e.gamma == null) return;
+  const ang = (screen.orientation && screen.orientation.angle) || window.orientation || 0;
+  let x = e.gamma, y = e.beta;                                   // portrait
+  if (ang === 90) { x = e.beta; y = -e.gamma; } else if (ang === -90 || ang === 270) { x = -e.beta; y = e.gamma; }
+  if (!base || base.ang !== ang) base = { x, y, ang };
+  base.x += (x - base.x) * 0.004; base.y += (y - base.y) * 0.004;  // the centre follows over about 10 s
+  const c = v => Math.max(-1, Math.min(1, v));
+  goal = { x: c((x - base.x) / TILT), y: c((y - base.y) / TILT) }; lastMove = performance.now(); tiltOn = true;
+}
+const DOE = window.DeviceOrientationEvent;
+if (DOE) {
+  addEventListener('deviceorientation', onTilt);           // Android and most browsers: works at once
+  if (typeof DOE.requestPermission === 'function')          // iOS: only after a tap, asked once
+    addEventListener('click', () => { if (!tiltOn) DOE.requestPermission().catch(() => {}); });
+}
 function resize() { renderer.setSize(innerWidth, innerHeight, false); camera.aspect = innerWidth / innerHeight;
-  // keep the hill's width on tall screens: widen the vertical field of view instead of cropping the sides
-  camera.fov = camera.aspect < 1.2 ? THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(info.fovy / 2)) * 1.2 / camera.aspect)) : info.fovy;
+  // tall screens: widen the vertical field of view to keep the hill's width, up to 1.8x (as far as the model
+  // was cut for); taller than that, the sides crop around the house instead
+  const k = camera.aspect < 1.2 ? Math.min(1.2 / camera.aspect, 1.8) : 1;
+  camera.fov = THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(info.fovy / 2)) * k));
   camera.updateProjectionMatrix(); }
 addEventListener('resize', resize); resize(); place();
 const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -84,5 +107,6 @@ renderer.setAnimationLoop(t => {
   renderer.render(scene, camera);
 });
 requestAnimationFrame(() => requestAnimationFrame(() => { document.getElementById('poster').classList.add('gone'); window.__ready = () => true; }));
+if (location.search.includes('debug')) window.__goal = () => ({ goal, now, tiltOn, base });
 if (location.search.includes('debug')) window.__set = (x, y) => { goal = { x, y }; now = { x, y }; lastMove = 1e12; place(); return 1; };
 </script>
