@@ -1,0 +1,202 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<title>Baron Longo hill model</title>
+<script type="importmap">{ "imports": { "three": "./lib/three.module.js", "three/addons/": "./lib/addons/" } }</script>
+<style>
+  /* One screen: the model fills it; a quiet bar of controls sits on top, reading like a viewfinder overlay. */
+  :root {
+    --ground: #121411;       /* behind the model: a dark with a slight vineyard-green bias */
+    --ink: #eef0ea;
+    --ink-soft: rgba(238, 240, 234, .72);
+    --line: rgba(238, 240, 234, .55);
+    --veil: rgba(18, 20, 17, .62);
+    --focus: #d6b36a;
+    --text: -apple-system, system-ui, "Segoe UI", Roboto, sans-serif;
+    color-scheme: dark;
+  }
+  [hidden] { display: none !important; }
+  html, body { height: 100%; }
+  body { background: var(--ground); color: var(--ink); font: 14px/1.45 var(--text); overflow: hidden; }
+  canvas { position: fixed; inset: 0; display: block; width: 100%; height: 100%; touch-action: none; }
+  #top { position: fixed; top: 0; left: 0; right: 0; padding-top: calc(14px + env(safe-area-inset-top, 0px));
+    padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px));
+    pointer-events: none; display: grid; gap: 6px; text-shadow: 0 1px 3px rgba(0, 0, 0, .6);
+    padding-bottom: 28px; background: linear-gradient(var(--veil), transparent); }
+  #top.sky { background: linear-gradient(90deg, var(--veil) 0, var(--veil) 520px, transparent 960px);
+    -webkit-mask-image: linear-gradient(#000 72%, transparent); mask-image: linear-gradient(#000 72%, transparent); }
+  #top > * { max-width: 640px; }
+  h1 { margin: 0; font-size: 15px; font-weight: 600; letter-spacing: .01em; text-wrap: balance; }
+  #msg { margin: 0; font-size: 12.5px; color: var(--ink-soft); }
+  #bar { position: fixed; left: 0; right: 0; bottom: 0; display: flex; flex-wrap: wrap; gap: 6px; align-items: center;
+    padding-bottom: calc(14px + env(safe-area-inset-bottom, 0px));
+    padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+  .grp { display: inline-flex; gap: 6px; align-items: center; }
+  button { font: inherit; font-size: 13px; background: var(--veil); color: var(--ink); border: 1px solid var(--line); padding: 6px 11px; cursor: pointer; }
+  button.on { background: var(--ink); color: var(--ground); border-color: var(--ink); }
+  button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+  #fr { font-size: 13px; min-width: 9.5em; text-align: center; font-variant-numeric: tabular-nums; text-shadow: 0 1px 3px rgba(0, 0, 0, .6); }
+  .sp { flex: 1; }
+  #load.quiet { inset: auto 16px 16px auto; display: block; font-size: 12px; }
+  #load { position: fixed; inset: 0; display: grid; place-items: center; font-size: 14px; color: var(--ink-soft); pointer-events: none; }
+  @media (max-width: 520px) { #fr { min-width: 0; } .sp { display: none; } }
+  /* ?embed: for a Code Block or iframe on the client site. No text, no buttons; the camera flies the path, drag to take over. */
+  .embed #top, .embed #bar { display: none; }
+</style>
+<div id="load">Loading the model</div>
+<div id="top"><h1 id="title"></h1><p id="msg"></p></div>
+<div id="bar">
+  <span class="grp"><button id="prev" aria-label="Previous drone frame">&lsaquo;</button><span id="fr"></span><button id="next" aria-label="Next drone frame">&rsaquo;</button></span>
+  <span class="sp"></span>
+  <span class="grp"><button id="frame">Drone view</button><button id="above">From above</button><button id="fly">Fly the path</button></span>
+</div>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from './lib/OrbitControls.js';
+import { SplatMesh, SparkRenderer } from './lib/spark.module.min.js';
+const $ = id => document.getElementById(id);
+const info = await (await fetch('data/info.json')).json();
+document.title = info.title; $('title').textContent = info.title;
+const renderer = new THREE.WebGLRenderer({ antialias: false });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+document.body.prepend(renderer.domElement);
+const scene = new THREE.Scene(); scene.background = new THREE.Color('#121411');
+scene.add(new SparkRenderer({ renderer }));
+if (info.sky) $('top').classList.add('sky');
+if (info.sky) {  // the sky was left out of training (masked from the terrain horizon); draw it as a dome by elevation
+  const m = new THREE.ShaderMaterial({ side: THREE.BackSide, depthWrite: false,
+    vertexShader: 'varying vec3 d; void main(){ d = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
+    fragmentShader: `varying vec3 d; void main(){ vec3 h = vec3(${info.sky.horizon}), z = vec3(${info.sky.zenith}), g = vec3(${info.sky.ground});
+      gl_FragColor = vec4(d.y < 0.0 ? mix(h, g, clamp(-d.y * 4.0, 0.0, 1.0)) : mix(h, z, pow(clamp(d.y * 2.5, 0.0, 1.0), 0.7)), 1.0); }` });
+  const dome = new THREE.Mesh(new THREE.SphereGeometry(4500, 48, 24), m); dome.renderOrder = -1;
+  dome.onBeforeRender = (r, s, c) => dome.position.copy(c.position); scene.add(dome);
+}
+if (info.mountains) {  // the real skyline: the province's 10 m terrain (thinned to 40 m, 16 km square) with its 2023 orthophoto,
+  // placed from the hill page's frame, fading into April's own horizon colour with distance. Near the hill the drone model
+  // covers the ground, so the terrain sinks 15 m there and only shows where the model has nothing.
+  const R = info.mountains.region, N = R.n;
+  const raw = Uint8Array.from(atob((await (await fetch('data/region.b64.txt')).text()).replace(/\s/g, '')), c => c.charCodeAt(0));
+  const hgt = new Uint16Array(raw.buffer);
+  const g = new THREE.PlaneGeometry(1, 1, N - 1, N - 1), p = g.attributes.position;
+  for (let r = 0; r < N; r++) for (let c = 0; c < N; c++) {
+    const i = r * N + c, x = R.left + (R.right - R.left) * c / (N - 1), z = -(R.top - (R.top - R.bottom) * r / (N - 1));
+    const d = Math.hypot(x, z), s = Math.min(1, Math.max(0, (d - 1500) / 1000));
+    p.setXYZ(i, x, hgt[i] * R.scale - 15 * (1 - s * s * (3 - 2 * s)), z);
+  }
+  const tex = await new THREE.TextureLoader().loadAsync('data/region_photo.jpg'); tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 8;
+  const m = new THREE.ShaderMaterial({ uniforms: { map: { value: tex } },
+    vertexShader: 'varying vec2 u; varying float f; void main(){ u = uv; vec4 v = modelViewMatrix * vec4(position,1.0); f = length(v.xyz); gl_Position = projectionMatrix * v; }',
+    fragmentShader: `uniform sampler2D map; varying vec2 u; varying float f; void main(){ vec3 c = texture2D(map, u).rgb;
+      vec3 h = pow(vec3(${info.sky ? info.sky.horizon : '0.6,0.65,0.7'}), vec3(2.2));
+      gl_FragColor = vec4(mix(c, h, clamp(f / 16000.0, 0.0, 0.7)), 1.0);
+#include <colorspace_fragment>
+    }` });
+  const terr = new THREE.Mesh(g, m); terr.matrixAutoUpdate = false; terr.matrix.set(...info.mountains.matrix); scene.add(terr);
+}
+const camera = new THREE.PerspectiveCamera(info.fovy, 1, 0.5, info.mountains ? 40000 : 5000);
+const controls = new OrbitControls(camera, renderer.domElement);
+if (location.search.includes("debug")) { window.__c = { camera, controls, scene, renderer }; window.__ready = () => $("load").hidden; window.__view = (az, el, d) => { const a = az * Math.PI / 180, e = el * Math.PI / 180; camera.position.set(d * Math.cos(e) * Math.sin(a), d * Math.sin(e), d * Math.cos(e) * Math.cos(a)); camera.lookAt(0, 0, 0); return 1; }; }
+Object.assign(controls, { enableDamping: true, zoomSpeed: 0.6, minDistance: 20, screenSpacePanning: true });
+const target = new THREE.Vector3(0, 0, 0), path = info.path.map(p => new THREE.Vector3(...p));
+// Keep the free camera where the model holds: around the drone's own ring. Tested on April 2018 (ring 187 m out, 17 deg up):
+// clean from half to 1.35 times the ring distance and from 5 deg below the ring to 50 deg up; lower, the camera sinks into the vines.
+const ring = (() => { const v = info.frames.map(f => new THREE.Vector3(...f.p).sub(target)), mid = a => a.sort((x, y) => x - y)[a.length >> 1];
+  return { d: mid(v.map(x => x.length())), e: mid(v.map(x => Math.asin(x.y / x.length()))) }; })();
+const fence = { dMin: ring.d * 0.5, dMax: ring.d * 1.35, eMin: ring.e - 5 * Math.PI / 180, eMax: 50 * Math.PI / 180, pan: 60 };
+// The band is held by OrbitControls' own limits, which clamp inside its damping and never jitter. Entering free look from
+// outside the band (a drone frame, the flight), the limits start loose enough to include where the camera is, then ease in,
+// so the camera glides back instead of jumping.
+const lim = { minP: Math.PI / 2 - fence.eMax, maxP: Math.PI / 2 - fence.eMin };
+function loosen() {
+  const o = camera.position.clone().sub(controls.target), d = o.length(), p = Math.acos(Math.min(1, Math.max(-1, o.y / d)));
+  Object.assign(controls, { minPolarAngle: Math.min(lim.minP, p), maxPolarAngle: Math.max(lim.maxP, p),
+    minDistance: Math.min(fence.dMin, d), maxDistance: Math.max(fence.dMax, d) });
+}
+let give = 0, dragging = false;
+controls.addEventListener('start', () => { dragging = true; });
+controls.addEventListener('end', () => { dragging = false; });
+function keepIn() {
+  const c = controls, k = 0.05, t = c.target;
+  give += ((dragging ? 1 : 0) - give) * 0.08;  // a little give at the edge while dragging, settling back on release
+  const g = give * 4 * Math.PI / 180, lo = lim.minP - g, hi = lim.maxP + g, dLo = fence.dMin * (1 - 0.12 * give), dHi = fence.dMax * (1 + 0.12 * give);
+  c.minPolarAngle += (lo - c.minPolarAngle) * k; c.maxPolarAngle += (hi - c.maxPolarAngle) * k;
+  c.minDistance += (dLo - c.minDistance) * k; c.maxDistance += (dHi - c.maxDistance) * k;
+  const h = Math.hypot(t.x - target.x, t.z - target.z);
+  if (h > fence.pan) { const s = 1 - (1 - fence.pan / h) * k; t.x = target.x + (t.x - target.x) * s; t.z = target.z + (t.z - target.z) * s; }
+  t.y += (Math.min(Math.max(t.y, target.y - 40), target.y + 30) - t.y) * k;
+}
+const held = info.frames.filter(f => f.held);
+let mode = 'frame', fi = 0, t0 = 0;
+
+// Website version: two binary SPZ files that draw together. A holds the 800,000 splats that matter most
+// (sharp edges first, then what covers most of each view), so the hill is up after about 15 MB.
+// B holds the rest and is added when it lands. Phones and small screens get A only unless asked.
+async function getBytes(url, label) {
+  const r = await fetch(url); const total = +r.headers.get('content-length') || 0;
+  if (!r.body || !total) return new Uint8Array(await r.arrayBuffer());
+  const rd = r.body.getReader(), buf = new Uint8Array(total); let got = 0;
+  for (;;) { const { done, value } = await rd.read(); if (done) break; buf.set(value, got); got += value.length;
+    $('load').textContent = `${label} ${Math.round(100 * got / total)}%`; }
+  return buf;
+}
+function addSplat(bytes) {
+  const m = new SplatMesh({ fileBytes: bytes, fileType: 'spz' });
+  m.matrixAutoUpdate = false; m.matrix.set(...info.matrix); scene.add(m); return m;
+}
+const t_start = performance.now();
+const splat = addSplat(await getBytes('data/model_a.spz', 'Loading the hill'));
+await splat.initialized;
+window.__timing = { a: Math.round(performance.now() - t_start) };
+$('load').hidden = true;
+const small = matchMedia('(max-width: 760px), (pointer: coarse)').matches && !/[?&]full\b/.test(location.search);
+window.__detail = (async () => {
+  if (small) return 'a only';
+  $('load').hidden = false; $('load').classList.add('quiet');
+  const b = addSplat(await getBytes('data/model_b.spz', 'Adding detail')); await b.initialized;
+  window.__timing.b = Math.round(performance.now() - t_start); $('load').hidden = true; return 'a+b';
+})();
+
+const base = `${info.note}`;
+function say(s) { $('msg').textContent = base + ' ' + s; }
+function onButtons() { for (const [b, m] of [['frame', 'frame'], ['above', 'above'], ['fly', 'fly']]) $(b).classList.toggle('on', mode === m); }
+function showFrame() {
+  mode = 'frame'; onButtons();
+  const f = held[fi]; camera.position.set(...f.p); camera.quaternion.set(...f.q); camera.fov = info.fovy; camera.updateProjectionMatrix();
+  const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion);
+  controls.target.copy(camera.position).addScaledVector(fwd, Math.max(20, target.clone().sub(camera.position).dot(fwd)));
+  $('fr').textContent = `Drone frame ${fi + 1} of ${held.length}`;
+  say('Drone view: exactly where the camera was, on a frame training never saw. Drag to turn, scroll to move in and out, right-drag or shift-drag to slide.');
+}
+function step(d) { if (mode === 'frame') fi = (fi + d + held.length) % held.length; showFrame(); }
+function above() {
+  mode = 'above'; onButtons(); $('fr').textContent = 'Free look';
+  const e = fence.eMax - 0.02;
+  camera.position.set(0, ring.d * Math.sin(e), ring.d * Math.cos(e)); controls.target.copy(target); loosen();
+  say('From above, as high as the model holds. Drag to circle the hill.');
+}
+function fly() { mode = 'fly'; onButtons(); $('fr').textContent = 'Free look'; t0 = performance.now(); say('Replaying the drone path.'); }
+controls.addEventListener('start', () => {
+  if (mode === 'free') return;
+  loosen(); mode = 'free'; onButtons(); $('fr').textContent = 'Free look';
+  say('Free look. The camera stays in the band around the hill where the drone flew, where the model holds. The arrows go back to the drone frames.');
+});
+$('prev').onclick = () => step(-1); $('next').onclick = () => step(1);
+$('frame').onclick = showFrame; $('above').onclick = above; $('fly').onclick = fly;
+addEventListener('keydown', e => { if (e.key === 'ArrowRight') step(1); if (e.key === 'ArrowLeft') step(-1); });
+function resize() { renderer.setSize(innerWidth, innerHeight, false); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); }
+addEventListener('resize', resize); resize();
+const embed = /[?&]embed\b/.test(location.search);
+if (embed) document.body.classList.add('embed');
+showFrame(); if (embed) fly();
+const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+renderer.setAnimationLoop(t => {
+  if (mode === 'fly' && path.length > 1) {
+    const u = (((t - t0) / (reduce ? 60000 : embed ? 90000 : 24000)) % 1 + 1) % 1, f = u * (path.length - 1), i = Math.min(Math.floor(f), path.length - 2);
+    camera.position.copy(path[i]).lerp(path[i + 1], f - i); controls.target.copy(target); camera.lookAt(target);
+  }
+  if (mode === 'free' || mode === 'above') { keepIn(); controls.update(); }
+  renderer.render(scene, camera);
+});
+</script>
