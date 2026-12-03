@@ -136,9 +136,12 @@ let mode = 'frame', fi = 0, t0 = 0;
 async function getBytes(url, label) {
   const r = await fetch(url); const total = +r.headers.get('content-length') || 0;
   if (!r.body || !total) return new Uint8Array(await r.arrayBuffer());
-  const rd = r.body.getReader(), buf = new Uint8Array(total); let got = 0;
-  for (;;) { const { done, value } = await rd.read(); if (done) break; buf.set(value, got); got += value.length;
-    $('load').textContent = `${label} ${Math.round(100 * got / total)}%`; }
+  // content-length is only a guide for the percentage: a host may compress the download, so the
+  // announced size and the bytes that arrive differ. Keep exactly what arrives.
+  const rd = r.body.getReader(), parts = []; let got = 0;
+  for (;;) { const { done, value } = await rd.read(); if (done) break; parts.push(value); got += value.length;
+    $('load').textContent = `${label} ${Math.min(99, Math.round(100 * got / total))}%`; }
+  const buf = new Uint8Array(got); let o = 0; for (const p of parts) { buf.set(p, o); o += p.length; }
   return buf;
 }
 function addSplat(bytes) {
