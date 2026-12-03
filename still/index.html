@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<title>Baron Longo hill</title>
+<script type="importmap">{ "imports": { "three": "./lib/three.module.js", "three/addons/": "./lib/addons/" } }</script>
+<style>
+  /* One view of the hill. The camera drifts a few degrees with the pointer so the depth shows; nothing else. */
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #8fa6b8; }
+  canvas, #poster { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+  #poster { object-fit: cover; transition: opacity .8s ease; z-index: 1; pointer-events: none; }
+  #poster.gone { opacity: 0; }
+</style>
+<img id="poster" src="data/poster.jpg" alt="The Baron Longo hill: the house among its curved vine rows, the village behind">
+<script type="module">
+import * as THREE from 'three';
+import { SplatMesh, SparkRenderer } from './lib/spark.module.min.js';
+const DRIFT_YAW = 3, DRIFT_PITCH = 1.5, EASE = 0.06;   // degrees at the edge of the screen; easing per frame
+const info = await (await fetch('data/view.json')).json();
+const renderer = new THREE.WebGLRenderer({ antialias: false });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+document.body.prepend(renderer.domElement);
+const scene = new THREE.Scene(); scene.background = new THREE.Color(`rgb(${info.sky.horizon.split(',').map(v => Math.round(v * 255))})`);
+scene.add(new SparkRenderer({ renderer }));
+{ // sky dome in April's own colours, by elevation
+  const m = new THREE.ShaderMaterial({ side: THREE.BackSide, depthWrite: false,
+    vertexShader: 'varying vec3 d; void main(){ d = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
+    fragmentShader: `varying vec3 d; void main(){ vec3 h = vec3(${info.sky.horizon}), z = vec3(${info.sky.zenith}), g = vec3(${info.sky.ground});
+      gl_FragColor = vec4(d.y < 0.0 ? mix(h, g, clamp(-d.y * 4.0, 0.0, 1.0)) : mix(h, z, pow(clamp(d.y * 2.5, 0.0, 1.0), 0.7)), 1.0); }` });
+  const dome = new THREE.Mesh(new THREE.SphereGeometry(4500, 48, 24), m); dome.renderOrder = -1;
+  dome.onBeforeRender = (r, s, c) => dome.position.copy(c.position); scene.add(dome);
+}
+const mountains = (async () => { // the real skyline: provincial terrain with its 2023 orthophoto, fading to the horizon colour
+  const R = info.mountains.region, N = R.n;
+  const hgt = new Uint16Array(await (await fetch('data/region.bin')).arrayBuffer());
+  const g = new THREE.PlaneGeometry(1, 1, N - 1, N - 1), p = g.attributes.position;
+  for (let r = 0; r < N; r++) for (let c = 0; c < N; c++) {
+    const i = r * N + c, x = R.left + (R.right - R.left) * c / (N - 1), z = -(R.top - (R.top - R.bottom) * r / (N - 1));
+    const d = Math.hypot(x, z), s = Math.min(1, Math.max(0, (d - 1500) / 1000));
+    p.setXYZ(i, x, hgt[i] * R.scale - 15 * (1 - s * s * (3 - 2 * s)), z);
+  }
+  const tex = await new THREE.TextureLoader().loadAsync('data/region_photo.jpg'); tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 8;
+  const m = new THREE.ShaderMaterial({ uniforms: { map: { value: tex } },
+    vertexShader: 'varying vec2 u; varying float f; void main(){ u = uv; vec4 v = modelViewMatrix * vec4(position,1.0); f = length(v.xyz); gl_Position = projectionMatrix * v; }',
+    fragmentShader: `uniform sampler2D map; varying vec2 u; varying float f; void main(){ vec3 c = texture2D(map, u).rgb;
+      vec3 h = pow(vec3(${info.sky.horizon}), vec3(2.2));
+      gl_FragColor = vec4(mix(c, h, clamp(f / 16000.0, 0.0, 0.7)), 1.0);
+#include <colorspace_fragment>
+    }` });
+  const terr = new THREE.Mesh(g, m); terr.matrixAutoUpdate = false; terr.matrix.set(...info.mountains.matrix); scene.add(terr);
+})();
+const camera = new THREE.PerspectiveCamera(info.fovy, 1, 0.5, 40000);
+const p0 = new THREE.Vector3(...info.view.p), look = new THREE.Vector3(...info.view.target);
+const q0 = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().lookAt(p0, look, new THREE.Vector3(0, 1, 0)));
+const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(q0), right = new THREE.Vector3(1, 0, 0).applyQuaternion(q0);
+// drift around the point the view looks at (the house)
+const pivot = look.clone();
+const UP = new THREE.Vector3(0, 1, 0), qa = new THREE.Quaternion(), qb = new THREE.Quaternion();
+let goal = { x: 0, y: 0 }, now = { x: 0, y: 0 }, lastMove = -1e9;
+function place() {
+  qa.setFromAxisAngle(UP, THREE.MathUtils.degToRad(-now.x * DRIFT_YAW));
+  qb.setFromAxisAngle(right, THREE.MathUtils.degToRad(now.y * DRIFT_PITCH)); qa.multiply(qb);
+  camera.position.copy(p0).sub(pivot).applyQuaternion(qa).add(pivot);
+  camera.quaternion.copy(qa).multiply(q0);
+}
+addEventListener('pointermove', e => { if (e.pointerType !== 'mouse') return;
+  goal = { x: e.clientX / innerWidth * 2 - 1, y: e.clientY / innerHeight * 2 - 1 }; lastMove = performance.now(); });
+document.addEventListener('pointerleave', () => { goal = { x: 0, y: 0 }; });
+function resize() { renderer.setSize(innerWidth, innerHeight, false); camera.aspect = innerWidth / innerHeight;
+  // keep the hill's width on tall screens: widen the vertical field of view instead of cropping the sides
+  camera.fov = camera.aspect < 1.2 ? THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(info.fovy / 2)) * 1.2 / camera.aspect)) : info.fovy;
+  camera.updateProjectionMatrix(); }
+addEventListener('resize', resize); resize(); place();
+const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const splat = new SplatMesh({ url: 'data/hill.spz' });
+splat.matrixAutoUpdate = false; splat.matrix.set(...info.matrix); scene.add(splat);
+await Promise.all([splat.initialized, mountains]);
+renderer.setAnimationLoop(t => {
+  // no mouse for 4 s (or a phone): a slow sway, so the depth still shows
+  if (!reduce && t - lastMove > 4000) goal = { x: 0.55 * Math.sin(t / 5200), y: 0.25 * Math.sin(t / 7300) };
+  if (reduce) goal = { x: 0, y: 0 };
+  now.x += (goal.x - now.x) * EASE; now.y += (goal.y - now.y) * EASE; place();
+  renderer.render(scene, camera);
+});
+requestAnimationFrame(() => requestAnimationFrame(() => { document.getElementById('poster').classList.add('gone'); window.__ready = () => true; }));
+if (location.search.includes('debug')) window.__set = (x, y) => { goal = { x, y }; now = { x, y }; lastMove = 1e12; place(); return 1; };
+</script>
